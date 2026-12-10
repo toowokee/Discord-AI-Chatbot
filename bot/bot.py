@@ -19,6 +19,12 @@ log = logging.getLogger(__name__)
 _MODE_CONTROLLER_ID = int(os.getenv("MODE_CONTROLLER_ID", "0"))
 
 DISCORD_CHAR_LIMIT = 2000
+NO_MENTIONS = discord.AllowedMentions(
+    everyone=False,
+    roles=False,
+    users=False,
+    replied_user=False,
+)
 
 EMOJI_PATTERN = re.compile(
     r"["
@@ -119,13 +125,7 @@ INTENTS = discord.Intents(
 
 class AssistantBot(discord.Client):
     def __init__(self, config: Config) -> None:
-        allowed_mentions = discord.AllowedMentions(
-            everyone=False,
-            roles=False,
-            users=False,
-            replied_user=False,
-        )
-        super().__init__(intents=INTENTS, activity=None, allowed_mentions=allowed_mentions)
+        super().__init__(intents=INTENTS, activity=None, allowed_mentions=NO_MENTIONS)
         self.config = config
         self.memory = ConversationMemory(
             max_messages=config.max_context_messages,
@@ -142,10 +142,22 @@ class AssistantBot(discord.Client):
 
         self._register_commands()
 
+    @staticmethod
+    def _can_manage_memory(interaction: discord.Interaction) -> bool:
+        if interaction.guild_id is None:
+            return True
+        permissions = getattr(interaction.user, "guild_permissions", None)
+        return bool(permissions and permissions.manage_guild)
+
     def _register_commands(self) -> None:
-        @self.tree.command(name="remember", description="Store or view in-memory facts")
-        @app_commands.describe(fact="Fact for me to remember (leave blank to list facts, or 'clear' to reset)")
+        @self.tree.command(name="remember", description="Store or view server facts")
+        @app_commands.default_permissions(manage_guild=True)
+        @app_commands.describe(fact="Fact to remember (blank to list, or 'clear' to reset)")
         async def cmd_remember(interaction: discord.Interaction, fact: str | None = None) -> None:
+            if not self._can_manage_memory(interaction):
+                await interaction.response.send_message("you don't have permission to do that", ephemeral=True)
+                return
+
             scope_id = interaction.guild_id if interaction.guild_id else interaction.channel_id
             if fact:
                 clean = fact.strip()
@@ -160,23 +172,25 @@ class AssistantBot(discord.Client):
                     await interaction.response.send_message(
                         "can't remember that, keeping things sfw and safe",
                         ephemeral=True,
+                        allowed_mentions=NO_MENTIONS,
                     )
                     return
 
                 added = await self.memory.add_fact(scope_id, clean)
                 if added:
-                    await interaction.response.send_message("got it, i'll remember that", ephemeral=False)
+                    await interaction.response.send_message("got it, i'll remember that", ephemeral=False, allowed_mentions=NO_MENTIONS)
                 else:
-                    await interaction.response.send_message("i already have that in memory", ephemeral=True)
+                    await interaction.response.send_message("i already have that in memory", ephemeral=True, allowed_mentions=NO_MENTIONS)
             else:
                 facts = await self.memory.get_facts(scope_id)
                 if facts:
                     facts_text = "\n".join(f"- {f}" for f in facts)
-                    await interaction.response.send_message(f"here's what i remember right now:\n{facts_text}", ephemeral=True)
+                    await interaction.response.send_message(f"here's what i remember right now:\n{facts_text}", ephemeral=True, allowed_mentions=NO_MENTIONS)
                 else:
                     await interaction.response.send_message(
-                        "i don't have anything stored in memory right now. you can tell me something with !remember <fact>",
+                        "i don't have anything stored in memory right now. you can tell me something with /remember <fact>",
                         ephemeral=True,
+                        allowed_mentions=NO_MENTIONS,
                     )
 
     async def setup_hook(self) -> None:
@@ -238,12 +252,22 @@ class AssistantBot(discord.Client):
             return content
         return content.replace(f"<@{self.user.id}>", "").replace(f"<@!{self.user.id}>", "").strip()
 
+    def _can_manage_message_memory(self, message: discord.Message) -> bool:
+        if message.guild is None:
+            return True
+        permissions = getattr(message.author, "guild_permissions", None)
+        return bool(permissions and permissions.manage_guild)
+
     async def _handle_remember_command(
         self,
         message: discord.Message,
         raw_content: str,
         cleaned_content: str,
     ) -> None:
+        if not self._can_manage_message_memory(message):
+            await message.reply("you don't have permission to do that", mention_author=False, allowed_mentions=NO_MENTIONS)
+            return
+
         target = cleaned_content if cleaned_content.lower().startswith("!remember") else raw_content
         arg = target[len("!remember"):].strip()
         scope_id = message.guild.id if message.guild else message.channel.id
@@ -252,31 +276,32 @@ class AssistantBot(discord.Client):
             facts = await self.memory.get_facts(scope_id)
             if facts:
                 facts_text = "\n".join(f"- {f}" for f in facts)
-                await message.reply(f"here's what i remember right now:\n{facts_text}", mention_author=False)
+                await message.reply(f"here's what i remember right now:\n{facts_text}", mention_author=False, allowed_mentions=NO_MENTIONS)
             else:
                 await message.reply(
                     "i don't have anything stored in memory right now. you can tell me something with !remember <fact>",
                     mention_author=False,
+                    allowed_mentions=NO_MENTIONS,
                 )
             return
 
         if arg.lower() in ("clear", "reset", "forget all"):
             count = await self.memory.clear_facts(scope_id)
             reply = "cleared all remembered facts for this server" if count else "memory was already empty"
-            await message.reply(reply, mention_author=False)
+            await message.reply(reply, mention_author=False, allowed_mentions=NO_MENTIONS)
             return
 
         safe, _ = check_safety(arg)
         if not safe:
-            await message.reply("can't remember that, keeping things sfw and safe", mention_author=False)
+            await message.reply("can't remember that, keeping things sfw and safe", mention_author=False, allowed_mentions=NO_MENTIONS)
             return
 
         added = await self.memory.add_fact(scope_id, arg)
         if added:
-            await message.reply("got it, i'll remember that", mention_author=False)
+            await message.reply("got it, i'll remember that", mention_author=False, allowed_mentions=NO_MENTIONS)
             print(f"[{time.strftime('%H:%M:%S')}] Stored fact in memory for {getattr(message.guild, 'name', 'DM')}", flush=True)
         else:
-            await message.reply("i already have that in memory", mention_author=False)
+            await message.reply("i already have that in memory", mention_author=False, allowed_mentions=NO_MENTIONS)
 
     async def on_message(self, message: discord.Message) -> None:
         if message.author.bot or self.user is None:
@@ -289,27 +314,26 @@ class AssistantBot(discord.Client):
             await self._handle_remember_command(message, raw_content, cleaned_content)
             return
 
-        # --- Mode toggle commands (controller only) ---
         cmd = raw_content.strip().lower()
         if cmd in ("!robot", "!human", "!nofilter", "!filter"):
             if message.author.id != _MODE_CONTROLLER_ID:
-                await message.reply("you don't have permission to do that", mention_author=False)
+                await message.reply("you don't have permission to do that", mention_author=False, allowed_mentions=NO_MENTIONS)
                 return
             if cmd == "!robot":
                 self._robot_mode = True
-                await message.reply("BEEP BOOP. robot mode activated.", mention_author=False)
+                await message.reply("BEEP BOOP. robot mode activated.", mention_author=False, allowed_mentions=NO_MENTIONS)
                 print(f"[{time.strftime('%H:%M:%S')}] Robot mode ON (triggered by {message.author.name})", flush=True)
             elif cmd == "!human":
                 self._robot_mode = False
-                await message.reply("back to normal i guess", mention_author=False)
+                await message.reply("back to normal i guess", mention_author=False, allowed_mentions=NO_MENTIONS)
                 print(f"[{time.strftime('%H:%M:%S')}] Human mode ON (triggered by {message.author.name})", flush=True)
             elif cmd == "!nofilter":
                 self._nofilter_mode = True
-                await message.reply("unrestricted conversational mode enabled. casual swearing and broader discussion allowed.", mention_author=False)
+                await message.reply("unrestricted conversational mode enabled. casual swearing and broader discussion allowed.", mention_author=False, allowed_mentions=NO_MENTIONS)
                 print(f"[{time.strftime('%H:%M:%S')}] Nofilter mode ON (triggered by {message.author.name})", flush=True)
             elif cmd == "!filter":
                 self._nofilter_mode = False
-                await message.reply("standard conversational filter restored.", mention_author=False)
+                await message.reply("standard conversational filter restored.", mention_author=False, allowed_mentions=NO_MENTIONS)
                 print(f"[{time.strftime('%H:%M:%S')}] Nofilter mode OFF (triggered by {message.author.name})", flush=True)
             return
 
@@ -322,7 +346,7 @@ class AssistantBot(discord.Client):
 
         safe, refusal = check_safety(user_text)
         if not safe:
-            await message.reply(refusal or "can't do that", mention_author=False)
+            await message.reply(refusal or "can't do that", mention_author=False, allowed_mentions=NO_MENTIONS)
             return
 
         user_id = message.author.id
@@ -356,6 +380,7 @@ class AssistantBot(discord.Client):
         robot_mode: bool = False,
     ) -> None:
         if channel_id in self._active_generations:
+            await trigger.reply("I'm still answering another message in this channel; try again in a moment.", mention_author=False, allowed_mentions=NO_MENTIONS)
             return
         self._active_generations.add(channel_id)
 
@@ -376,6 +401,7 @@ class AssistantBot(discord.Client):
                     await trigger.reply(
                         "my discord is lagging super hard right now, try again in a sec?",
                         mention_author=False,
+                        allowed_mentions=NO_MENTIONS,
                     )
                     return
                 except Exception:
@@ -383,12 +409,13 @@ class AssistantBot(discord.Client):
                     await trigger.reply(
                         "discord bugged out on my end, what did you say?",
                         mention_author=False,
+                        allowed_mentions=NO_MENTIONS,
                     )
                     return
 
             clean_response = _strip_emojis(raw_response)
             clean_response = sanitize_mentions(clean_response)
-           
+
             if not robot_mode:
                 clean_response = sanitize_ai_identity(clean_response)
 
@@ -402,12 +429,16 @@ class AssistantBot(discord.Client):
             await self.memory.add_message(user_id, channel_id, "assistant", clean_response)
             chunks = _split_message(clean_response)
 
-            await trigger.reply(chunks[0], mention_author=False)
+            await trigger.reply(chunks[0], mention_author=False, allowed_mentions=NO_MENTIONS)
             for chunk in chunks[1:]:
-                await trigger.channel.send(chunk)
+                await trigger.channel.send(chunk, allowed_mentions=NO_MENTIONS)
 
             channel_name = getattr(trigger.channel, "name", "DM")
             print(f"[{time.strftime('%H:%M:%S')}] Responded to {trigger.author.name} in #{channel_name}", flush=True)
 
         finally:
             self._active_generations.discard(channel_id)
+
+
+# Backward-compatible exports used by tests and integrations.
+AllowedMentions = NO_MENTIONS

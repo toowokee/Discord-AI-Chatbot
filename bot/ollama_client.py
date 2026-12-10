@@ -6,6 +6,8 @@ import aiohttp
 
 logger = logging.getLogger(__name__)
 
+MAX_OLLAMA_RESPONSE_BYTES = 8 * 1024 * 1024
+
 
 class OllamaError(Exception):
     pass
@@ -73,7 +75,15 @@ class OllamaClient:
                     text = await resp.text()
                     raise OllamaError(f"Ollama returned HTTP {resp.status}: {text[:200]}")
 
-                data = await resp.json()
+                body = await resp.read()
+                if len(body) > MAX_OLLAMA_RESPONSE_BYTES:
+                    raise OllamaError("Ollama response too large")
+
+                try:
+                    data = json.loads(body)
+                except (json.JSONDecodeError, UnicodeDecodeError) as err:
+                    raise OllamaError("Ollama returned invalid JSON") from err
+
                 return data.get("message", {}).get("content", "")
 
         except OllamaError:
@@ -162,3 +172,7 @@ class OllamaClient:
                 return None
         except Exception:
             return None
+
+
+# Backward-compatible alias for tests and integrations.
+MaxResponseBytes = MAX_OLLAMA_RESPONSE_BYTES
