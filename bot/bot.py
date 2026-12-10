@@ -122,7 +122,7 @@ class AssistantBot(discord.Client):
         allowed_mentions = discord.AllowedMentions(
             everyone=False,
             roles=False,
-            users=True,
+            users=False,
             replied_user=False,
         )
         super().__init__(intents=INTENTS, activity=None, allowed_mentions=allowed_mentions)
