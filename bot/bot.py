@@ -388,7 +388,7 @@ class AssistantBot(discord.Client):
 
             clean_response = _strip_emojis(raw_response)
             clean_response = sanitize_mentions(clean_response)
-            # In robot mode the bot is free to identify as a robot/AI — skip identity masking
+           
             if not robot_mode:
                 clean_response = sanitize_ai_identity(clean_response)
 
