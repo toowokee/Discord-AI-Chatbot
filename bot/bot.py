@@ -364,7 +364,7 @@ class AssistantBot(discord.Client):
 
         safe, _ = check_safety(arg)
         if not safe:
-            await message.reply("can't remember that, keeping things sfw and safe", mention_author=False)
+            await message.reply("I can't remember that, Im keeping things sfw and safe", mention_author=False)
             return
 
         added = await self.memory.add_fact(scope_id, arg)
