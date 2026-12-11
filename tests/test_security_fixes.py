@@ -12,7 +12,7 @@ def bot() -> AssistantBot:
 
 
 @pytest.mark.asyncio
-async async def test_message_remember_requires_manage_guild(bot: AssistantBot) -> None:
+async def test_message_remember_requires_manage_guild(bot: AssistantBot) -> None:
     msg = MagicMock()
     msg.author.bot = False
     msg.author.id = 111

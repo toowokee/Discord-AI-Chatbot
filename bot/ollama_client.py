@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 from typing import Any, AsyncGenerator
@@ -51,6 +52,23 @@ class OllamaClient:
             return False
 
     async def chat(self, messages: list[dict[str, str]], **options: Any) -> str:
+        last_error: OllamaError | None = None
+        for attempt in range(3):
+            try:
+                return await self._chat_once(messages, **options)
+            except OllamaError as err:
+                last_error = err
+                if attempt == 2:
+                    break
+                logger.warning(
+                    "Ollama request failed (attempt %d/3): %s",
+                    attempt + 1,
+                    err,
+                )
+                await asyncio.sleep(2 ** attempt)
+        raise last_error or OllamaError("Ollama request failed")
+
+    async def _chat_once(self, messages: list[dict[str, str]], **options: Any) -> str:
         session = await self._ensure_session()
 
         payload: dict[str, Any] = {

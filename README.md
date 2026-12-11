@@ -9,6 +9,10 @@
 - [x] Secure Configuration: Protects sensitive credentials by storing them in environment variables instead of hardcoding them.
 - [x] Hybrid Command System: Supports `!remember` commands and natural-language messaging for flexible interaction.
 - [x] Persistent Memory: Remembers important information across conversations for future reference.
+- [x] SQLite Persistence: Conversation history and server facts survive bot restarts.
+- [x] Reply and Multi-User Context: Uses replied-to messages and speaker names as chat context.
+- [x] Multiple AI Providers: Supports Ollama and OpenAI-compatible APIs with optional fallback.
+- [x] Memory Slash Commands: `/remember`, `/forget`, `/memory`, and `/personality`.
 
 </details>
 

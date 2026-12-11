@@ -114,6 +114,26 @@ class TestConversationMemory:
         assert summary is None
 
 
+class TestSQLitePersistence:
+    @pytest.mark.asyncio
+    async def test_messages_and_facts_survive_restart(
+        self,
+        tmp_path,
+    ) -> None:
+        db_path = str(tmp_path / "memory.db")
+        first = ConversationMemory(db_path=db_path)
+        await first.add_message(7, 8, "user", "persist me")
+        await first.add_fact(8, "persisted fact")
+        first.close()
+
+        restarted = ConversationMemory(db_path=db_path)
+        context, _ = await restarted.get_context(7, 8)
+        facts = await restarted.get_facts(8)
+        assert context == [{"role": "user", "content": "persist me"}]
+        assert facts == ["persisted fact"]
+        restarted.close()
+
+
 class TestFactsMemory:
     @pytest.mark.asyncio
     async def test_add_and_get_fact(self, memory: ConversationMemory) -> None:

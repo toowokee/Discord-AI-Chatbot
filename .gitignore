@@ -125,6 +125,7 @@ dmypy.json
 
 # Pyre
 .pyre/
+chatbot.db
 
 # pytype
 .pytype/
