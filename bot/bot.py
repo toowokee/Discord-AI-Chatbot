@@ -79,7 +79,7 @@ def _build_chat_messages(
     for msg in conversation:
         content = msg["content"]
         if msg["role"] == "assistant" and is_ai_confession(content):
-            content = "bro im not an ai, im a real person just sitting at my desk"
+            content = "IM REAL IM NOT AN AI"
         messages.append({"role": msg["role"], "content": content})
     return messages
 
