@@ -8,7 +8,6 @@ set "ENV_KEY=OLLAMA_MODEL"
 
 echo ==========================================
 echo       Discord-AI-Chatbot Setup
-echo          Made By @Toowoke
 echo ==========================================
 echo.
 
