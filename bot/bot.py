@@ -392,7 +392,7 @@ class AssistantBot(discord.Client):
                 return
             if cmd == "!robot":
                 self._robot_mode = True
-                await message.reply("BEEP BOOP. robot mode activated.", mention_author=False, allowed_mentions=NO_MENTIONS)
+                await message.reply("Robot mode activated, How May I Assist You?", mention_author=False, allowed_mentions=NO_MENTIONS)
                 print(f"[{time.strftime('%H:%M:%S')}] Robot mode ON (triggered by {message.author.name})", flush=True)
             elif cmd == "!human":
                 self._robot_mode = False
