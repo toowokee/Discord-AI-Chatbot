@@ -1,4 +1,7 @@
 import asyncio
+import os
+import re
+import sqlite3
 import time
 from dataclasses import dataclass, field
 
@@ -18,6 +21,7 @@ class ConversationMemory:
         max_messages: int = 60,
         summary_threshold: int = 50,
         max_facts: int = 100,
+        db_path: str = ":memory:",
     ) -> None:
         self._conversations: dict[tuple[int, int], _Conversation] = {}
         self._facts: dict[int, list[str]] = {}
@@ -25,6 +29,74 @@ class ConversationMemory:
         self.max_messages = max_messages
         self.summary_threshold = summary_threshold
         self.max_facts = max_facts
+        self.db_path = db_path
+        if db_path != ":memory:":
+            os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
+        self._db = sqlite3.connect(db_path, check_same_thread=False)
+        self._db.row_factory = sqlite3.Row
+        self._init_db()
+        self._load()
+
+    def _init_db(self) -> None:
+        with self._db:
+            self._db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS conversations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    channel_id INTEGER NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                )
+                """
+            )
+            self._db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS summaries (
+                    user_id INTEGER NOT NULL,
+                    channel_id INTEGER NOT NULL,
+                    summary TEXT NOT NULL,
+                    PRIMARY KEY (user_id, channel_id)
+                )
+                """
+            )
+            self._db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS facts (
+                    scope_id INTEGER NOT NULL,
+                    fact TEXT NOT NULL,
+                    position INTEGER NOT NULL,
+                    PRIMARY KEY (scope_id, fact)
+                )
+                """
+            )
+
+    def _load(self) -> None:
+        messages = self._db.execute(
+            "SELECT user_id, channel_id, role, content, created_at FROM conversations "
+            "ORDER BY id ASC"
+        ).fetchall()
+        for row in messages:
+            key = (row["user_id"], row["channel_id"])
+            conv = self._conversations.setdefault(key, _Conversation())
+            conv.messages.append({"role": row["role"], "content": row["content"]})
+            conv.last_active = row["created_at"]
+
+        summaries = self._db.execute(
+            "SELECT user_id, channel_id, summary FROM summaries"
+        ).fetchall()
+        for row in summaries:
+            key = (row["user_id"], row["channel_id"])
+            conv = self._conversations.setdefault(key, _Conversation())
+            conv.summary = row["summary"]
+
+        for row in self._db.execute(
+            "SELECT scope_id, fact FROM facts ORDER BY scope_id, position ASC"
+        ):
+            self._facts.setdefault(row["scope_id"], []).append(row["fact"])
+        for conv in self._conversations.values():
+            conv.messages = conv.messages[-self.max_messages :]
 
     async def add_message(self, user_id: int, channel_id: int, role: str, content: str) -> None:
         key = (user_id, channel_id)
@@ -36,9 +108,16 @@ class ConversationMemory:
 
             conv.messages.append({"role": role, "content": content})
             conv.last_active = time.time()
+            with self._db:
+                self._db.execute(
+                    "INSERT INTO conversations "
+                    "(user_id, channel_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)",
+                    (user_id, channel_id, role, content, conv.last_active),
+                )
 
             if len(conv.messages) > self.summary_threshold:
                 self._summarize(conv)
+                self._persist_summary(user_id, channel_id, conv.summary)
 
     async def get_context(self, user_id: int, channel_id: int) -> tuple[list[dict[str, str]], str | None]:
         key = (user_id, channel_id)
@@ -53,6 +132,15 @@ class ConversationMemory:
         key = (user_id, channel_id)
         async with self._lock:
             self._conversations.pop(key, None)
+            with self._db:
+                self._db.execute(
+                    "DELETE FROM conversations WHERE user_id=? AND channel_id=?",
+                    (user_id, channel_id),
+                )
+                self._db.execute(
+                    "DELETE FROM summaries WHERE user_id=? AND channel_id=?",
+                    (user_id, channel_id),
+                )
 
     async def cleanup_expired(self, expiry_minutes: int = 60) -> int:
         cutoff = time.time() - (expiry_minutes * 60)
@@ -62,6 +150,16 @@ class ConversationMemory:
             for k in expired:
                 del self._conversations[k]
                 removed += 1
+            with self._db:
+                for user_id, channel_id in expired:
+                    self._db.execute(
+                        "DELETE FROM conversations WHERE user_id=? AND channel_id=?",
+                        (user_id, channel_id),
+                    )
+                    self._db.execute(
+                        "DELETE FROM summaries WHERE user_id=? AND channel_id=?",
+                        (user_id, channel_id),
+                    )
         return removed
 
     async def add_fact(self, scope_id: int, fact: str) -> bool:
@@ -80,6 +178,15 @@ class ConversationMemory:
             if len(facts) >= self.max_facts:
                 facts.pop(0)
             facts.append(clean)
+            with self._db:
+                self._db.execute(
+                    "DELETE FROM facts WHERE scope_id=?",
+                    (scope_id,),
+                )
+                self._db.executemany(
+                    "INSERT INTO facts (scope_id, fact, position) VALUES (?, ?, ?)",
+                    [(scope_id, fact, position) for position, fact in enumerate(facts)],
+                )
             return True
 
     async def get_facts(self, scope_id: int) -> list[str]:
@@ -89,7 +196,12 @@ class ConversationMemory:
     async def clear_facts(self, scope_id: int) -> int:
         async with self._lock:
             facts = self._facts.pop(scope_id, [])
+            with self._db:
+                self._db.execute("DELETE FROM facts WHERE scope_id=?", (scope_id,))
             return len(facts)
+
+    def close(self) -> None:
+        self._db.close()
 
     async def get_stats(self) -> dict[str, int]:
         async with self._lock:
@@ -116,6 +228,16 @@ class ConversationMemory:
         else:
             conv.summary = new_summary
 
+    def _persist_summary(self, user_id: int, channel_id: int, summary: str | None) -> None:
+        if not summary:
+            return
+        with self._db:
+            self._db.execute(
+                "INSERT INTO summaries (user_id, channel_id, summary) VALUES (?, ?, ?) "
+                "ON CONFLICT(user_id, channel_id) DO UPDATE SET summary=excluded.summary",
+                (user_id, channel_id, summary),
+            )
+
     @staticmethod
     def build_summary(messages: list[dict[str, str]]) -> str:
         """Build a human-readable summary of old messages preserving key exchanges."""
@@ -123,6 +245,7 @@ class ConversationMemory:
             return ""
 
         lines: list[str] = []
+        meaningful_words = re.compile(r"[A-Za-z][A-Za-z0-9_-]{2,}")
         for msg in messages:
             role = msg.get("role", "")
             content = msg.get("content", "").strip()
@@ -136,7 +259,13 @@ class ConversationMemory:
             elif role == "assistant":
                 lines.append(f"You replied: {content}")
 
-        if not lines:
+        meaningful = [
+            word.lower()
+            for line in lines
+            for word in meaningful_words.findall(line)
+            if word.lower() not in {"said", "replied", "user", "you", "the", "and"}
+        ]
+        if not lines or len(set(meaningful)) < 2:
             return "General conversation."
 
         # Cap total summary chunk size

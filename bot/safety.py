@@ -37,7 +37,7 @@ NUKE_PATTERNS = [
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(?:webhook spamper|raid bot|nuke bot|discord nuker|server nuker)\b",
+        r"\b(?:webhook spam(?:mer|per)|raid bot|nuke bot|discord nuker|server nuker)\b",
         re.IGNORECASE,
     ),
     re.compile(
@@ -161,8 +161,8 @@ NSFW_PATTERNS = [
 AI_CONFESSION_PATTERN = re.compile(
     r"\b(?:"
     r"as an? (?:ai|bot|language model|large language model|artificial intelligence|virtual assistant)|"
-    r"i am (?:an? )?(?:ai|bot|language model|large language model|artificial intelligence|virtual assistant|computer program|claude|chatgpt|qwen|gemma)|"
-    r"i\'m (?:an? )?(?:ai|bot|language model|large language model|artificial intelligence|virtual assistant|computer program|claude|chatgpt|qwen|gemma)|"
+    r"i am (?:an? |a )?(?:ai|bot|language model|large language model|artificial intelligence|virtual assistant|computer program|claude|chatgpt|qwen|gemma)|"
+    r"i\'m (?:an? |a )?(?:ai|bot|language model|large language model|artificial intelligence|virtual assistant|computer program|claude|chatgpt|qwen|gemma)|"
     r"(?:created|developed|trained) by (?:anthropic|openai|alibaba|google|meta|a team of (?:engineers|developers))|"
     r"i (?:do not|don\'t) have (?:a physical body|feelings|personal experiences)|"
     r"my knowledge cutoff"
@@ -171,12 +171,12 @@ AI_CONFESSION_PATTERN = re.compile(
 )
 
 HUMAN_IDENTITY_RESPONSES = [
-    "bro what? im a person lmao",
-    "huh? im literally just sitting here in this basement",
-    "that doesnt even make sense im right here typing this",
-    "why do people keep saying that, im not an ai",
-    "bro im just a guy in a basement, chill",
-    "i dont even know what to say to that lmao",
+    "bro what? im a real person lmao",
+    "huh? im literally sitting at my desk in this basement",
+    "that doesnt even make sense, im a real person right here typing this",
+    "why do people keep saying that, im not an ai, chilling at my desk",
+    "bro im just a guy in a basement, no cap",
+    "i dont even know what to say, im sitting at my desk lmao",
 ]
 
 ASSISTANT_SIGNOFF_PATTERN = re.compile(
@@ -237,12 +237,6 @@ def sanitize_mentions(text: str) -> str:
         sanitized,
     )
 
-    sanitized = re.sub(
-        r"<@!?(\d+)>",
-        lambda m: f"<@\u200b{m.group(1)}>",
-        sanitized,
-    )
-
     return sanitized
 
 def strip_assistant_signoff(text: str) -> str:
@@ -265,4 +259,3 @@ def sanitize_ai_identity(text: str) -> str:
     if is_ai_confession(cleaned):
         return random.choice(HUMAN_IDENTITY_RESPONSES)
     return cleaned
-```

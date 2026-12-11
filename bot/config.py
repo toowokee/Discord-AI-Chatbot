@@ -42,6 +42,13 @@ class Config:
     summary_threshold: int = field(default_factory=lambda: _get_int("SUMMARY_THRESHOLD", 15))
     max_response_tokens: int = field(default_factory=lambda: _get_int("MAX_RESPONSE_TOKENS", 450))
     log_level: str = field(default_factory=lambda: os.getenv("LOG_LEVEL", "WARNING"))
+    log_format: str = field(default_factory=lambda: os.getenv("LOG_FORMAT", "text").lower())
+    memory_db_path: str = field(default_factory=lambda: os.getenv("MEMORY_DB_PATH", "chatbot.db"))
+    ai_provider: str = field(default_factory=lambda: os.getenv("AI_PROVIDER", "ollama").lower())
+    openai_base_url: str = field(default_factory=lambda: os.getenv("OPENAI_BASE_URL", ""))
+    openai_api_key: str = field(default_factory=lambda: os.getenv("OPENAI_API_KEY", ""))
+    openai_model: str = field(default_factory=lambda: os.getenv("OPENAI_MODEL", ""))
+    ai_fallback_provider: str = field(default_factory=lambda: os.getenv("AI_FALLBACK_PROVIDER", "").lower())
 
     def validate(self) -> None:
         if not self.discord_token:
@@ -50,3 +57,15 @@ class Config:
             raise ValueError("OLLAMA_BASE_URL must be set.")
         if not self.ollama_model:
             raise ValueError("OLLAMA_MODEL must be set.")
+        if self.ai_provider not in {"ollama", "openai"}:
+            raise ValueError("AI_PROVIDER must be 'ollama' or 'openai'.")
+        if self.ai_provider == "openai" and (not self.openai_base_url or not self.openai_model):
+            raise ValueError("OPENAI_BASE_URL and OPENAI_MODEL are required when AI_PROVIDER=openai.")
+        if self.ai_fallback_provider not in {"", "ollama", "openai"}:
+            raise ValueError("AI_FALLBACK_PROVIDER must be '', 'ollama', or 'openai'.")
+        if self.ai_fallback_provider == "openai" and (
+            not self.openai_base_url or not self.openai_model
+        ):
+            raise ValueError(
+                "OPENAI_BASE_URL and OPENAI_MODEL are required when AI_FALLBACK_PROVIDER=openai."
+            )

@@ -51,6 +51,16 @@ class TestConfig:
         cfg = Config()
         assert cfg.temperature == 0.8
 
+    def test_openai_provider_values(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("AI_PROVIDER", "openai")
+        monkeypatch.setenv("OPENAI_BASE_URL", "https://example.com/v1")
+        monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+        monkeypatch.setenv("OPENAI_MODEL", "test-model")
+        cfg = Config(discord_token="tok")
+        cfg.validate()
+        assert cfg.ai_provider == "openai"
+        assert cfg.openai_model == "test-model"
+
     def test_frozen(self, monkeypatch: pytest.MonkeyPatch) -> None:
         cfg = Config(discord_token="tok")
         with pytest.raises(AttributeError):

@@ -10,8 +10,9 @@ from discord.ext import tasks
 
 from bot.config import Config
 from bot.memory import ConversationMemory
-from bot.ollama_client import OllamaClient, OllamaError
+from bot.ollama_client import OllamaError
 from bot.prompts import SYSTEM_PROMPT, ROBOT_SYSTEM_PROMPT
+from bot.providers import FallbackProvider, create_provider
 from bot.safety import check_safety, is_ai_confession, sanitize_ai_identity, sanitize_mentions
 
 log = logging.getLogger(__name__)
@@ -78,7 +79,7 @@ def _build_chat_messages(
     for msg in conversation:
         content = msg["content"]
         if msg["role"] == "assistant" and is_ai_confession(content):
-            content = "bro im not an ai, im just stuck in toowoke's basement and im starving"
+            content = "bro im not an ai, im a real person just sitting at my desk"
         messages.append({"role": msg["role"], "content": content})
     return messages
 
@@ -130,15 +131,15 @@ class AssistantBot(discord.Client):
         self.memory = ConversationMemory(
             max_messages=config.max_context_messages,
             summary_threshold=config.summary_threshold,
+            db_path=config.memory_db_path,
         )
-        self.ollama = OllamaClient(
-            base_url=config.ollama_base_url,
-            model=config.ollama_model,
-        )
+        self.provider = create_provider(config)
+        self.ollama = self.provider
         self.tree = app_commands.CommandTree(self)
         self._active_generations: set[int] = set()
         self._robot_mode: bool = False
         self._nofilter_mode: bool = False
+        self._personalities: dict[int, str] = {}
 
         self._register_commands()
 
@@ -193,10 +194,76 @@ class AssistantBot(discord.Client):
                         allowed_mentions=NO_MENTIONS,
                     )
 
+        @self.tree.command(name="forget", description="Clear this channel's conversation or remembered facts")
+        @app_commands.default_permissions(manage_guild=True)
+        @app_commands.describe(target="Choose what to forget")
+        @app_commands.choices(target=[
+            app_commands.Choice(name="Conversation", value="conversation"),
+            app_commands.Choice(name="Facts", value="facts"),
+            app_commands.Choice(name="Everything", value="everything"),
+        ])
+        async def cmd_forget(
+            interaction: discord.Interaction,
+            target: app_commands.Choice[str],
+        ) -> None:
+            if not self._can_manage_memory(interaction):
+                await interaction.response.send_message(
+                    "you don't have permission to do that",
+                    ephemeral=True,
+                )
+                return
+
+            scope_id = interaction.guild_id if interaction.guild_id else interaction.channel_id
+            channel_id = interaction.channel_id
+            if target.value in ("conversation", "everything"):
+                await self.memory.clear(interaction.user.id, channel_id)
+            if target.value in ("facts", "everything"):
+                await self.memory.clear_facts(scope_id)
+            await interaction.response.send_message(
+                f"forgot {target.name.lower()}",
+                ephemeral=True,
+                allowed_mentions=NO_MENTIONS,
+            )
+
+        @self.tree.command(name="memory", description="View memory status")
+        async def cmd_memory(interaction: discord.Interaction) -> None:
+            scope_id = interaction.guild_id if interaction.guild_id else interaction.channel_id
+            facts = await self.memory.get_facts(scope_id)
+            stats = await self.memory.get_stats()
+            await interaction.response.send_message(
+                f"{len(facts)} server fact(s) stored; "
+                f"{stats['active_conversations']} active conversation(s); "
+                f"{stats['total_messages']} total message(s).",
+                ephemeral=True,
+            )
+
+        @self.tree.command(name="personality", description="Set this server or DM's response style")
+        @app_commands.choices(style=[
+            app_commands.Choice(name="Friendly", value="friendly"),
+            app_commands.Choice(name="Formal", value="formal"),
+            app_commands.Choice(name="Casual", value="casual"),
+            app_commands.Choice(name="Professional", value="professional"),
+            app_commands.Choice(name="Default", value="default"),
+        ])
+        async def cmd_personality(
+            interaction: discord.Interaction,
+            style: app_commands.Choice[str],
+        ) -> None:
+            scope_id = interaction.guild_id if interaction.guild_id else interaction.channel_id
+            if style.value == "default":
+                self._personalities.pop(scope_id, None)
+            else:
+                self._personalities[scope_id] = style.value
+            await interaction.response.send_message(
+                f"personality set to {style.name.lower()}",
+                ephemeral=True,
+                allowed_mentions=NO_MENTIONS,
+            )
+
     async def setup_hook(self) -> None:
         self._cleanup_loop.start()
         asyncio.create_task(self._sync_commands())
-        asyncio.create_task(self.ollama.preload_model())
+        asyncio.create_task(self.provider.preload_model())
 
     async def _sync_commands(self) -> None:
         try:
@@ -207,8 +274,11 @@ class AssistantBot(discord.Client):
     async def on_ready(self) -> None:
         user_str = str(self.user) if self.user else "Bot"
         guild_count = len(self.guilds)
-        healthy = await self.ollama.check_health()
+        healthy = await self.provider.check_health()
         ollama_status = "Connected" if healthy else "Unreachable"
+        provider_name = self.config.ai_provider
+        if isinstance(self.provider, FallbackProvider):
+            provider_name = f"{self.config.ai_provider} (with fallback)"
 
         try:
             await self.change_presence(status=discord.Status.online, activity=None)
@@ -216,13 +286,14 @@ class AssistantBot(discord.Client):
             pass
 
         print(f"Discord: Connected as {user_str}", flush=True)
-        print(f"Ollama:  {ollama_status} (model: {self.config.ollama_model})", flush=True)
+        print(f"AI:      {provider_name} - {ollama_status}", flush=True)
         print(f"Servers: {guild_count} active server(s)", flush=True)
         print("Status:  Online and listening", flush=True)
 
     async def close(self) -> None:
         self._cleanup_loop.cancel()
-        await self.ollama.close()
+        await self.provider.close()
+        self.memory.close()
         await super().close()
 
     @tasks.loop(minutes=5)
@@ -293,7 +364,7 @@ class AssistantBot(discord.Client):
 
         safe, _ = check_safety(arg)
         if not safe:
-            await message.reply("can't remember that, keeping things sfw and safe", mention_author=False, allowed_mentions=NO_MENTIONS)
+            await message.reply("can't remember that, keeping things sfw and safe", mention_author=False)
             return
 
         added = await self.memory.add_fact(scope_id, arg)
@@ -304,7 +375,7 @@ class AssistantBot(discord.Client):
             await message.reply("i already have that in memory", mention_author=False, allowed_mentions=NO_MENTIONS)
 
     async def on_message(self, message: discord.Message) -> None:
-        if message.author.bot or self.user is None:
+        if message.author.bot:
             return
 
         raw_content = message.content.strip()
@@ -346,12 +417,26 @@ class AssistantBot(discord.Client):
 
         safe, refusal = check_safety(user_text)
         if not safe:
-            await message.reply(refusal or "can't do that", mention_author=False, allowed_mentions=NO_MENTIONS)
+            await message.reply(refusal or "can't do that", mention_author=False)
             return
 
         user_id = message.author.id
         channel_id = message.channel.id
         scope_id = message.guild.id if message.guild else channel_id
+
+        if message.reference and isinstance(message.reference.resolved, discord.Message):
+            replied = message.reference.resolved
+            replied_author = replied.author.display_name
+            replied_text = replied.content.strip().replace("\n", " ")[:500]
+            if replied_text:
+                user_text = (
+                    f"[Replying to {replied_author}: {replied_text}]\n"
+                    f"{message.author.display_name}: {user_text}"
+                )
+            else:
+                user_text = f"{message.author.display_name}: {user_text}"
+        else:
+            user_text = f"{message.author.display_name}: {user_text}"
 
         await self.memory.add_message(user_id, channel_id, "user", user_text)
 
@@ -359,6 +444,9 @@ class AssistantBot(discord.Client):
         facts = await self.memory.get_facts(scope_id)
 
         base_prompt = ROBOT_SYSTEM_PROMPT if self._robot_mode else SYSTEM_PROMPT
+        personality = self._personalities.get(scope_id)
+        if personality:
+            base_prompt += f"\n\nResponse style: Be {personality} in tone while preserving accuracy."
         if self._nofilter_mode:
             base_prompt += (
                 "\n\nCONVERSATIONAL MODE OVERRIDE (NOFILTER): You are allowed to use casual profanity/swearing naturally, "
@@ -387,7 +475,7 @@ class AssistantBot(discord.Client):
         try:
             async with trigger.channel.typing():
                 try:
-                    raw_response = await self.ollama.chat(
+                    raw_response = await self.provider.chat(
                         messages=chat_messages,
                         temperature=self.config.temperature,
                         top_p=self.config.top_p,
