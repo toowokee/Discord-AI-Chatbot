@@ -59,3 +59,13 @@ For Debian-based distributions (such as Ubuntu):
 ```
 apt update -y; sudo apt upgrade -y; sudo apt autoremove -y; sudo apt install docker-compose -y
 ```
+## Support the work
+
+If any of my projects help you or your team, [consider supporting](https://www.patreon.com/toowoke). Your support helps me keep building and maintaining these tools.
+
+## 🤝 Connect With Me
+
+<p align="left">
+  <a href="https://twitter.com/toowokee"><img src="https://img.shields.io/badge/Twitter-@toowokee-1DA1F2?style=for-the-badge&logo=twitter&logoColor=white"/></a>
+  <a href="https://linkedin.com/in/bostondwhite"><img src="https://img.shields.io/badge/LinkedIn-Bostondwhite-0A66C2?style=for-the-badge&logo=linkedin&logoColor=white"/></a>
+
