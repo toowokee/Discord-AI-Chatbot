@@ -49,6 +49,11 @@ class Config:
     openai_api_key: str = field(default_factory=lambda: os.getenv("OPENAI_API_KEY", ""))
     openai_model: str = field(default_factory=lambda: os.getenv("OPENAI_MODEL", ""))
     ai_fallback_provider: str = field(default_factory=lambda: os.getenv("AI_FALLBACK_PROVIDER", "").lower())
+    pollinations_api_key: str = field(default_factory=lambda: os.getenv("POLLINATIONS_API_KEY", ""))
+    image_base_url: str = field(default_factory=lambda: os.getenv("IMAGE_BASE_URL", ""))
+    image_model: str = field(default_factory=lambda: os.getenv("IMAGE_MODEL", "flux"))
+    image_width: int = field(default_factory=lambda: _get_int("IMAGE_WIDTH", 1024))
+    image_height: int = field(default_factory=lambda: _get_int("IMAGE_HEIGHT", 1024))
 
     def validate(self) -> None:
         if not self.discord_token:

@@ -1,4 +1,5 @@
 import asyncio
+import io
 import logging
 import os
 import re
@@ -9,6 +10,7 @@ from discord import app_commands
 from discord.ext import tasks
 
 from bot.config import Config
+from bot.image_client import ImageGenerationError, PollinationsImageClient, extract_image_prompt
 from bot.memory import ConversationMemory
 from bot.ollama_client import OllamaError
 from bot.prompts import SYSTEM_PROMPT, ROBOT_SYSTEM_PROMPT
@@ -79,7 +81,7 @@ def _build_chat_messages(
     for msg in conversation:
         content = msg["content"]
         if msg["role"] == "assistant" and is_ai_confession(content):
-            content = "IM REAL IM NOT AN AI"
+            content = "bro im not an ai, im a real person just sitting at my desk"
         messages.append({"role": msg["role"], "content": content})
     return messages
 
@@ -135,6 +137,13 @@ class AssistantBot(discord.Client):
         )
         self.provider = create_provider(config)
         self.ollama = self.provider
+        self.image_client = PollinationsImageClient(
+            api_key=config.pollinations_api_key,
+            base_url=config.image_base_url,
+            model=config.image_model,
+            width=config.image_width,
+            height=config.image_height,
+        )
         self.tree = app_commands.CommandTree(self)
         self._active_generations: set[int] = set()
         self._robot_mode: bool = False
@@ -292,6 +301,7 @@ class AssistantBot(discord.Client):
 
     async def close(self) -> None:
         self._cleanup_loop.cancel()
+        await self.image_client.close()
         await self.provider.close()
         self.memory.close()
         await super().close()
@@ -364,7 +374,7 @@ class AssistantBot(discord.Client):
 
         safe, _ = check_safety(arg)
         if not safe:
-            await message.reply("I can't remember that, Im keeping things sfw and safe", mention_author=False)
+            await message.reply("can't remember that, keeping things sfw and safe", mention_author=False)
             return
 
         added = await self.memory.add_fact(scope_id, arg)
@@ -392,7 +402,7 @@ class AssistantBot(discord.Client):
                 return
             if cmd == "!robot":
                 self._robot_mode = True
-                await message.reply("Robot mode activated, How May I Assist You?", mention_author=False, allowed_mentions=NO_MENTIONS)
+                await message.reply("BEEP BOOP. robot mode activated.", mention_author=False, allowed_mentions=NO_MENTIONS)
                 print(f"[{time.strftime('%H:%M:%S')}] Robot mode ON (triggered by {message.author.name})", flush=True)
             elif cmd == "!human":
                 self._robot_mode = False
@@ -423,6 +433,15 @@ class AssistantBot(discord.Client):
         user_id = message.author.id
         channel_id = message.channel.id
         scope_id = message.guild.id if message.guild else channel_id
+
+        image_prompt = extract_image_prompt(user_text)
+        if image_prompt:
+            safe_prompt, prompt_refusal = check_safety(image_prompt)
+            if not safe_prompt:
+                await message.reply(prompt_refusal or "can't do that", mention_author=False, allowed_mentions=NO_MENTIONS)
+                return
+            await self._handle_image_generation(message, image_prompt, user_id, channel_id, self._robot_mode)
+            return
 
         if message.reference and isinstance(message.reference.resolved, discord.Message):
             replied = message.reference.resolved
@@ -458,6 +477,65 @@ class AssistantBot(discord.Client):
         chat_messages.extend(_build_chat_messages(context, summary, facts))
 
         await self._generate_response(message, chat_messages, user_id, channel_id, self._robot_mode)
+
+    async def _handle_image_generation(
+        self,
+        trigger: discord.Message,
+        prompt: str,
+        user_id: int,
+        channel_id: int,
+        robot_mode: bool = False,
+    ) -> None:
+        if channel_id in self._active_generations:
+            await trigger.reply(
+                "I'm still answering another message in this channel; try again in a moment.",
+                mention_author=False,
+                allowed_mentions=NO_MENTIONS,
+            )
+            return
+        self._active_generations.add(channel_id)
+
+        try:
+            async with trigger.channel.typing():
+                try:
+                    image_bytes, ext = await self.image_client.generate(prompt)
+                except ImageGenerationError as exc:
+                    log.error("Image generation failed: %s", exc)
+                    if exc.rate_limited:
+                        msg = (
+                            "ERROR: IMAGE SERVICE RATE LIMITED. TRY AGAIN IN A MOMENT."
+                            if robot_mode
+                            else "image generator is getting hammered right now, try again in a sec"
+                        )
+                    else:
+                        msg = (
+                            "ERROR: IMAGE GENERATION FAILED. PLEASE RETRY."
+                            if robot_mode
+                            else "couldn't generate that image right now, try again in a sec"
+                        )
+                    await trigger.reply(msg, mention_author=False, allowed_mentions=NO_MENTIONS)
+                    return
+
+            file = discord.File(io.BytesIO(image_bytes), filename=f"generated.{ext}")
+            await trigger.reply(file=file, mention_author=False, allowed_mentions=NO_MENTIONS)
+
+            await self.memory.add_message(
+                user_id,
+                channel_id,
+                "user",
+                f"{trigger.author.display_name}: {self._clean_mention(trigger.content.strip())}",
+            )
+            await self.memory.add_message(
+                user_id,
+                channel_id,
+                "assistant",
+                f"[Generated an image of: {prompt}]",
+            )
+
+            channel_name = getattr(trigger.channel, "name", "DM")
+            print(f"[{time.strftime('%H:%M:%S')}] Generated image for {trigger.author.name} in #{channel_name}: {prompt}", flush=True)
+        finally:
+            self._active_generations.discard(channel_id)
 
     async def _generate_response(
         self,
