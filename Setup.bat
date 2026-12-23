@@ -1,5 +1,6 @@
 @echo off
 setlocal EnableExtensions
+cd /d "%~dp0"
 title Discord-AI-Chatbot Setup
 
 set "ENV_KEY=OLLAMA_MODEL"
@@ -10,23 +11,47 @@ echo       Discord-AI-Chatbot Setup
 echo ==========================================
 echo.
 
-where winget >nul 2>&1
-if errorlevel 1 (
-    echo winget is missing. Install App Installer from the Microsoft Store.
-    pause
-    exit /b 1
-)
-
+set "PYTHON_CMD="
+set "PYTHON_ARGS="
 where python >nul 2>&1
-if errorlevel 1 (
+if not errorlevel 1 (
+    python -c "import sys; sys.exit(0)" >nul 2>&1
+    if not errorlevel 1 set "PYTHON_CMD=python"
+)
+if not defined PYTHON_CMD (
+    where py >nul 2>&1
+    if not errorlevel 1 (
+        py -3 -c "import sys; sys.exit(0)" >nul 2>&1
+        if not errorlevel 1 (
+            set "PYTHON_CMD=py"
+            set "PYTHON_ARGS=-3"
+        )
+    )
+)
+if not defined PYTHON_CMD (
     echo Python is not installed.
     echo Install Python 3 from https://www.python.org/
     pause
     exit /b 1
 )
 
+set "OLLAMA="
 where ollama >nul 2>&1
-if errorlevel 1 (
+if not errorlevel 1 (
+    set "OLLAMA=ollama"
+) else (
+    set "OLLAMA_EXE=%LOCALAPPDATA%\Programs\Ollama\ollama.exe"
+    if exist "%OLLAMA_EXE%" set "OLLAMA=%OLLAMA_EXE%"
+)
+
+if not defined OLLAMA (
+    where winget >nul 2>&1
+    if errorlevel 1 (
+        echo Ollama is not installed and winget is missing.
+        echo Install Ollama from https://ollama.com/download or install App Installer from the Microsoft Store.
+        pause
+        exit /b 1
+    )
     echo Installing Ollama...
     winget install --id Ollama.Ollama -e --accept-package-agreements --accept-source-agreements
     if errorlevel 1 (
@@ -34,10 +59,13 @@ if errorlevel 1 (
         pause
         exit /b 1
     )
+    set "OLLAMA_EXE=%LOCALAPPDATA%\Programs\Ollama\ollama.exe"
+    if exist "%OLLAMA_EXE%" (
+        set "OLLAMA=%OLLAMA_EXE%"
+    ) else (
+        set "OLLAMA=ollama"
+    )
 )
-
-set "OLLAMA_EXE=%LOCALAPPDATA%\Programs\Ollama\ollama.exe"
-if exist "%OLLAMA_EXE%" (set "OLLAMA=%OLLAMA_EXE%") else (set "OLLAMA=ollama")
 
 echo.
 echo Checking Ollama...
@@ -52,62 +80,37 @@ if errorlevel 1 (
 if errorlevel 1 (
     echo Starting Ollama server...
     start "" /min "%OLLAMA%" serve
-    timeout /t 5 /nobreak >nul
+    set /a OLLAMA_TRIES=0
+    goto WAIT_OLLAMA
 )
-"%OLLAMA%" list >nul 2>&1
-if errorlevel 1 (
-    echo Could not connect to the Ollama server. Open Ollama and try again.
-    pause
-    exit /b 1
-)
+goto OLLAMA_READY
 
+:WAIT_OLLAMA
+set /a OLLAMA_TRIES+=1
+timeout /t 2 /nobreak >nul
+"%OLLAMA%" list >nul 2>&1
+if not errorlevel 1 goto OLLAMA_READY
+if %OLLAMA_TRIES% LSS 15 goto WAIT_OLLAMA
+echo Could not connect to the Ollama server. Open Ollama and try again.
+pause
+exit /b 1
+
+:OLLAMA_READY
 echo.
 echo ==========================================
 echo Detecting the optimal AI model for your PC hardware
 echo ==========================================
 echo.
 
-rem Collect installed/available RAM, CPU details, and GPU adapter information.
-rem The script uses conservative memory estimates to avoid selecting a model
-rem that is likely to compete heavily with Windows and other running apps.
-for /f "tokens=1-7 delims=|" %%A in ('powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-"$ErrorActionPreference='SilentlyContinue'; ^
-$cs=Get-CimInstance Win32_ComputerSystem; ^
-$os=Get-CimInstance Win32_OperatingSystem; ^
-$cpu=Get-CimInstance Win32_Processor | Select-Object -First 1; ^
-$total=[math]::Round($cs.TotalPhysicalMemory/1GB,1); ^
-$free=[math]::Floor($os.FreePhysicalMemory/1MB); ^
-$cores=[int]$cpu.NumberOfCores; ^
-$threads=[int]$cpu.NumberOfLogicalProcessors; ^
-$cpuName=([string]$cpu.Name).Trim(); ^
-$gpus=@(Get-CimInstance Win32_VideoController); ^
-$gpuNames=@(); $dedicated=0; ^
-foreach($g in $gpus){ if($g.Name){$gpuNames += $g.Name}; if($g.AdapterRAM -and [double]$g.AdapterRAM -gt 0){$gb=[math]::Floor([double]$g.AdapterRAM/1GB); if($gb -gt $dedicated){$dedicated=$gb}} }; ^
-$nvs=Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue; ^
-if($nvs){try{$nv=& $nvs.Source --query-gpu=memory.total --format=csv,noheader,nounits 2>$null | Select-Object -First 1; if($nv -match '^\s*(\d+)'){$ngb=[math]::Floor([int]$Matches[1]/1024); if($ngb -gt $dedicated){$dedicated=$ngb}}}catch{}}; ^
-$gpu=($gpuNames -join ', '); if(-not $gpu){$gpu='Unknown / not detected'}; ^
-$family='Other'; if($gpu -match 'NVIDIA'){ $family='NVIDIA' } elseif($gpu -match 'AMD|Radeon'){ $family='AMD' } elseif($gpu -match 'Intel|Arc|UHD|Iris'){ $family='Intel' }; ^
-$model='qwen2.5:1.5b'; $ctx=4096; $reason='Conservative fallback'; ^
-if($free -ge 10 -and $total -ge 24 -and $cores -ge 6){$model='qwen2.5:7b';$ctx=8192;$reason='Enough available RAM, installed RAM, and CPU cores for 7B'} ^
-elseif($free -ge 6 -and $total -ge 16 -and $cores -ge 4){$model='qwen2.5:3b';$ctx=4096;$reason='Balanced choice for available memory and CPU'}; ^
-if($free -lt 4){$model='qwen2.5:1.5b';$ctx=2048;$reason='Low currently available system RAM'}; ^
-if($cores -lt 4 -and $model -eq 'qwen2.5:7b'){$model='qwen2.5:3b';$ctx=4096;$reason='Reduced model for a lower-core CPU'}; ^
-if($dedicated -ge 8 -and $free -ge 10 -and $total -ge 24 -and $cores -ge 6){$reason+='; GPU has at least 8 GB reported dedicated memory'}; ^
-if($dedicated -gt 0){$vram=[string]$dedicated}else{$vram='Not reported'}; ^
-Write-Output ($model+'|'+$ctx+'|'+$total+'|'+$free+'|'+$cores+'|'+$threads+'|'+$family); ^
-Write-Output ('CPUINFO|'+$cpuName); ^
-Write-Output ('GPUINFO|'+$gpu); ^
-Write-Output ('VRAMINFO|'+$vram); ^
-Write-Output ('WHYINFO|'+$reason)"') do (
-    if "%%A"=="CPUINFO" (
-        set "CPU_NAME=%%B"
-    ) else if "%%A"=="GPUINFO" (
-        set "GPU_NAME=%%B"
-    ) else if "%%A"=="VRAMINFO" (
-        set "GPU_MEMORY=%%B"
-    ) else if "%%A"=="WHYINFO" (
-        set "SELECTION_REASON=%%B"
-    ) else (
+rem Run hardware detection as an encoded PowerShell command that writes
+rem a single unwrapped ASCII line directly to HW_RESULT.
+set "MODEL="
+set "NUM_CTX="
+set "HW_RESULT=%TEMP%\DiscordAI_Hardware_%RANDOM%.txt"
+powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand JABFAHIAcgBvAHIAQQBjAHQAaQBvAG4AUAByAGUAZgBlAHIAZQBuAGMAZQA9ACcAUwBpAGwAZQBuAHQAbAB5AEMAbwBuAHQAaQBuAHUAZQAnADsAaQBmACgALQBuAG8AdAAgACQAZQBuAHYAOgBIAFcAXwBSAEUAUwBVAEwAVAApAHsAZQB4AGkAdAAgADEAfQA7ACQAYwBzAD0ARwBlAHQALQBDAGkAbQBJAG4AcwB0AGEAbgBjAGUAIABXAGkAbgAzADIAXwBDAG8AbQBwAHUAdABlAHIAUwB5AHMAdABlAG0AfABTAGUAbABlAGMAdAAtAE8AYgBqAGUAYwB0ACAALQBGAGkAcgBzAHQAIAAxADsAJABvAHMAPQBHAGUAdAAtAEMAaQBtAEkAbgBzAHQAYQBuAGMAZQAgAFcAaQBuADMAMgBfAE8AcABlAHIAYQB0AGkAbgBnAFMAeQBzAHQAZQBtAHwAUwBlAGwAZQBjAHQALQBPAGIAagBlAGMAdAAgAC0ARgBpAHIAcwB0ACAAMQA7ACQAYwBwAHUAPQBHAGUAdAAtAEMAaQBtAEkAbgBzAHQAYQBuAGMAZQAgAFcAaQBuADMAMgBfAFAAcgBvAGMAZQBzAHMAbwByAHwAUwBlAGwAZQBjAHQALQBPAGIAagBlAGMAdAAgAC0ARgBpAHIAcwB0ACAAMQA7AGkAZgAoAC0AbgBvAHQAIAAkAGMAcwAgAC0AbwByACAALQBuAG8AdAAgACQAbwBzACkAewBlAHgAaQB0ACAAMQB9ADsAJAB0AG8AdABhAGwAPQBbAG0AYQB0AGgAXQA6ADoAUgBvAHUAbgBkACgAJABjAHMALgBUAG8AdABhAGwAUABoAHkAcwBpAGMAYQBsAE0AZQBtAG8AcgB5AC8AMQBHAEIALAAxACkAOwAkAGYAcgBlAGUAPQBbAG0AYQB0AGgAXQA6ADoAUgBvAHUAbgBkACgAJABvAHMALgBGAHIAZQBlAFAAaAB5AHMAaQBjAGEAbABNAGUAbQBvAHIAeQAvADEATQBCACwAMQApADsAJABjAG8AcgBlAHMAPQBpAGYAKAAkAGMAcAB1ACAALQBhAG4AZAAgACQAYwBwAHUALgBOAHUAbQBiAGUAcgBPAGYAQwBvAHIAZQBzACkAewBbAGkAbgB0AF0AJABjAHAAdQAuAE4AdQBtAGIAZQByAE8AZgBDAG8AcgBlAHMAfQBlAGwAcwBlAHsAMAB9ADsAJAB0AGgAcgBlAGEAZABzAD0AaQBmACgAJABjAHAAdQAgAC0AYQBuAGQAIAAkAGMAcAB1AC4ATgB1AG0AYgBlAHIATwBmAEwAbwBnAGkAYwBhAGwAUAByAG8AYwBlAHMAcwBvAHIAcwApAHsAWwBpAG4AdABdACQAYwBwAHUALgBOAHUAbQBiAGUAcgBPAGYATABvAGcAaQBjAGEAbABQAHIAbwBjAGUAcwBzAG8AcgBzAH0AZQBsAHMAZQB7ADAAfQA7ACQAYwBwAHUATgBhAG0AZQA9AGkAZgAoACQAYwBwAHUAIAAtAGEAbgBkACAAJABjAHAAdQAuAE4AYQBtAGUAKQB7ACgAWwBzAHQAcgBpAG4AZwBdACQAYwBwAHUALgBOAGEAbQBlACkALgBUAHIAaQBtACgAKQAgAC0AcgBlAHAAbABhAGMAZQAgACcAWwBcAHIAXABuAHwAXQArACcALAAnACAAJwB9AGUAbABzAGUAewAnACcAfQA7AGkAZgAoAC0AbgBvAHQAIAAkAGMAcAB1AE4AYQBtAGUAKQB7ACQAYwBwAHUATgBhAG0AZQA9ACcAVQBuAGsAbgBvAHcAbgAnAH0AOwAkAGcAcAB1AHMAPQBAACgARwBlAHQALQBDAGkAbQBJAG4AcwB0AGEAbgBjAGUAIABXAGkAbgAzADIAXwBWAGkAZABlAG8AQwBvAG4AdAByAG8AbABsAGUAcgApADsAJABnAHAAdQBOAGEAbQBlAHMAPQBAACgAKQA7ACQAZABlAGQAaQBjAGEAdABlAGQAPQAwADsAZgBvAHIAZQBhAGMAaAAoACQAZwAgAGkAbgAgACQAZwBwAHUAcwApAHsAaQBmACgAJABnAC4ATgBhAG0AZQApAHsAJABnAHAAdQBOAGEAbQBlAHMAKwA9ACgAKABbAHMAdAByAGkAbgBnAF0AJABnAC4ATgBhAG0AZQApAC4AVAByAGkAbQAoACkAIAAtAHIAZQBwAGwAYQBjAGUAIAAnAFsAXAByAFwAbgB8AF0AKwAnACwAJwAgACcAKQB9ADsAaQBmACgAJABnAC4AQQBkAGEAcAB0AGUAcgBSAEEATQAgAC0AYQBuAGQAIABbAGQAbwB1AGIAbABlAF0AJABnAC4AQQBkAGEAcAB0AGUAcgBSAEEATQAgAC0AZwB0ACAAMAApAHsAJABnAGIAPQBbAG0AYQB0AGgAXQA6ADoARgBsAG8AbwByACgAWwBkAG8AdQBiAGwAZQBdACQAZwAuAEEAZABhAHAAdABlAHIAUgBBAE0ALwAxAEcAQgApADsAaQBmACgAJABnAGIAIAAtAGcAdAAgACQAZABlAGQAaQBjAGEAdABlAGQAKQB7ACQAZABlAGQAaQBjAGEAdABlAGQAPQAkAGcAYgB9AH0AfQA7ACQAbgB2AHMAPQBHAGUAdAAtAEMAbwBtAG0AYQBuAGQAIABuAHYAaQBkAGkAYQAtAHMAbQBpAC4AZQB4AGUAIAAtAEUAcgByAG8AcgBBAGMAdABpAG8AbgAgAFMAaQBsAGUAbgB0AGwAeQBDAG8AbgB0AGkAbgB1AGUAOwBpAGYAKAAkAG4AdgBzACkAewB0AHIAeQB7ACQAbgB2AD0AJgAgACQAbgB2AHMALgBTAG8AdQByAGMAZQAgAC0ALQBxAHUAZQByAHkALQBnAHAAdQA9AG0AZQBtAG8AcgB5AC4AdABvAHQAYQBsACAALQAtAGYAbwByAG0AYQB0AD0AYwBzAHYALABuAG8AaABlAGEAZABlAHIALABuAG8AdQBuAGkAdABzACAAMgA+ACQAbgB1AGwAbAB8AFMAZQBsAGUAYwB0AC0ATwBiAGoAZQBjAHQAIAAtAEYAaQByAHMAdAAgADEAOwBpAGYAKAAkAG4AdgAgAC0AbQBhAHQAYwBoACAAJwBeAFwAcwAqACgAXABkACsAKQAnACkAewAkAG4AZwBiAD0AWwBtAGEAdABoAF0AOgA6AEYAbABvAG8AcgAoAFsAaQBuAHQAXQAkAE0AYQB0AGMAaABlAHMAWwAxAF0ALwAxADAAMgA0ACkAOwBpAGYAKAAkAG4AZwBiACAALQBnAHQAIAAkAGQAZQBkAGkAYwBhAHQAZQBkACkAewAkAGQAZQBkAGkAYwBhAHQAZQBkAD0AJABuAGcAYgB9AH0AfQBjAGEAdABjAGgAewB9AH0AOwAkAGcAcAB1AD0AKAAkAGcAcAB1AE4AYQBtAGUAcwAgAC0AagBvAGkAbgAgACcALAAgACcAKQAgAC0AcgBlAHAAbABhAGMAZQAgACcAWwBcAHIAXABuAHwAXQArACcALAAnACAAJwA7AGkAZgAoAC0AbgBvAHQAIAAkAGcAcAB1ACkAewAkAGcAcAB1AD0AJwBVAG4AawBuAG8AdwBuACAALwAgAG4AbwB0ACAAZABlAHQAZQBjAHQAZQBkACcAfQA7ACQAZgBhAG0AaQBsAHkAPQAnAE8AdABoAGUAcgAnADsAaQBmACgAJABnAHAAdQAgAC0AbQBhAHQAYwBoACAAJwBOAFYASQBEAEkAQQAnACkAewAkAGYAYQBtAGkAbAB5AD0AJwBOAFYASQBEAEkAQQAnAH0AZQBsAHMAZQBpAGYAKAAkAGcAcAB1ACAALQBtAGEAdABjAGgAIAAnAEEATQBEAHwAUgBhAGQAZQBvAG4AJwApAHsAJABmAGEAbQBpAGwAeQA9ACcAQQBNAEQAJwB9AGUAbABzAGUAaQBmACgAJABnAHAAdQAgAC0AbQBhAHQAYwBoACAAJwBJAG4AdABlAGwAfABBAHIAYwB8AFUASABEAHwASQByAGkAcwAnACkAewAkAGYAYQBtAGkAbAB5AD0AJwBJAG4AdABlAGwAJwB9ADsAJABtAG8AZABlAGwAPQAnAHEAdwBlAG4AMgAuADUAOgAxAC4ANQBiACcAOwAkAGMAdAB4AD0ANAAwADkANgA7ACQAcgBlAGEAcwBvAG4APQAnAEMAbwBuAHMAZQByAHYAYQB0AGkAdgBlACAAbABvAHcALQByAGUAcwBvAHUAcgBjAGUAIABzAGUAbABlAGMAdABpAG8AbgAnADsAaQBmACgAJABmAHIAZQBlACAALQBnAGUAIAAxADIAIAAtAGEAbgBkACAAJAB0AG8AdABhAGwAIAAtAGcAZQAgADIANAAgAC0AYQBuAGQAIAAkAGMAbwByAGUAcwAgAC0AZwBlACAANgApAHsAJABtAG8AZABlAGwAPQAnAHEAdwBlAG4AMgAuADUAOgA3AGIAJwA7ACQAYwB0AHgAPQA4ADEAOQAyADsAJAByAGUAYQBzAG8AbgA9ACcAQQB0ACAAbABlAGEAcwB0ACAAMQAyACAARwBCACAAYQB2AGEAaQBsAGEAYgBsAGUAIABSAEEATQAsACAAMgA0ACAARwBCACAAaQBuAHMAdABhAGwAbABlAGQAIABSAEEATQAsACAAYQBuAGQAIAA2ACAAQwBQAFUAIABjAG8AcgBlAHMAJwB9AGUAbABzAGUAaQBmACgAJABmAHIAZQBlACAALQBnAGUAIAA3ACAALQBhAG4AZAAgACQAdABvAHQAYQBsACAALQBnAGUAIAAxADYAIAAtAGEAbgBkACAAJABjAG8AcgBlAHMAIAAtAGcAZQAgADQAKQB7ACQAbQBvAGQAZQBsAD0AJwBxAHcAZQBuADIALgA1ADoAMwBiACcAOwAkAGMAdAB4AD0ANAAwADkANgA7ACQAcgBlAGEAcwBvAG4APQAnAEIAYQBsAGEAbgBjAGUAZAAgAHMAZQBsAGUAYwB0AGkAbwBuACAAYgBhAHMAZQBkACAAbwBuACAAYQB2AGEAaQBsAGEAYgBsAGUAIABSAEEATQAgAGEAbgBkACAAQwBQAFUAIABjAG8AcgBlAHMAJwB9ADsAaQBmACgAJABmAHIAZQBlACAALQBsAHQAIAA0ACkAewAkAG0AbwBkAGUAbAA9ACcAcQB3AGUAbgAyAC4ANQA6ADEALgA1AGIAJwA7ACQAYwB0AHgAPQAyADAANAA4ADsAJAByAGUAYQBzAG8AbgA9ACcATABlAHMAcwAgAHQAaABhAG4AIAA0ACAARwBCACAAYwB1AHIAcgBlAG4AdABsAHkAIABhAHYAYQBpAGwAYQBiAGwAZQAgAFIAQQBNACcAfQA7AGkAZgAoACQAYwBvAHIAZQBzACAALQBsAHQAIAA0ACAALQBhAG4AZAAgACQAbQBvAGQAZQBsACAALQBlAHEAIAAnAHEAdwBlAG4AMgAuADUAOgA3AGIAJwApAHsAJABtAG8AZABlAGwAPQAnAHEAdwBlAG4AMgAuADUAOgAzAGIAJwA7ACQAYwB0AHgAPQA0ADAAOQA2ADsAJAByAGUAYQBzAG8AbgA9ACcAUgBlAGQAdQBjAGUAZAAgAG0AbwBkAGUAbAAgAGYAbwByACAAYQAgAEMAUABVACAAdwBpAHQAaAAgAGYAZQB3AGUAcgAgAHQAaABhAG4AIAA0ACAAYwBvAHIAZQBzACcAfQA7ACQAdgByAGEAbQA9AGkAZgAoACQAZABlAGQAaQBjAGEAdABlAGQAIAAtAGcAdAAgADAAKQB7ACIAJABkAGUAZABpAGMAYQB0AGUAZAAgAEcAQgAiAH0AZQBsAHMAZQB7ACcATgBvAHQAIAByAGUAcABvAHIAdABlAGQAJwB9ADsAJAByAGUAYQBzAG8AbgA9ACQAcgBlAGEAcwBvAG4AIAAtAHIAZQBwAGwAYQBjAGUAIAAnAFsAXAByAFwAbgB8AF0AKwAnACwAJwAgACcAOwAkAGwAaQBuAGUAPQAoACQAbQBvAGQAZQBsACwAJABjAHQAeAAsACQAdABvAHQAYQBsACwAJABmAHIAZQBlACwAJABjAG8AcgBlAHMALAAkAHQAaAByAGUAYQBkAHMALAAkAGYAYQBtAGkAbAB5ACwAJABjAHAAdQBOAGEAbQBlACwAJABnAHAAdQAsACQAdgByAGEAbQAsACQAcgBlAGEAcwBvAG4AKQAgAC0AagBvAGkAbgAgACcAfAAnADsAWwBJAE8ALgBGAGkAbABlAF0AOgA6AFcAcgBpAHQAZQBBAGwAbABUAGUAeAB0ACgAJABlAG4AdgA6AEgAVwBfAFIARQBTAFUATABUACwAJABsAGkAbgBlACwAWwBUAGUAeAB0AC4ARQBuAGMAbwBkAGkAbgBnAF0AOgA6AEEAUwBDAEkASQApAA== >nul 2>&1
+
+if exist "%HW_RESULT%" (
+    for /f "usebackq tokens=1-11 delims=|" %%A in ("%HW_RESULT%") do (
         set "MODEL=%%A"
         set "NUM_CTX=%%B"
         set "RAM_GB=%%C"
@@ -115,7 +118,12 @@ Write-Output ('WHYINFO|'+$reason)"') do (
         set "CPU_CORES=%%E"
         set "CPU_THREADS=%%F"
         set "GPU_TYPE=%%G"
+        set "CPU_NAME=%%H"
+        set "GPU_NAME=%%I"
+        set "GPU_MEMORY=%%J"
+        set "SELECTION_REASON=%%K"
     )
+    del "%HW_RESULT%" >nul 2>&1
 )
 
 if not defined MODEL (
@@ -139,7 +147,7 @@ echo Installed system RAM: %RAM_GB% GB
 echo Currently available system RAM: %FREE_RAM_GB% GB
 echo GPU: %GPU_NAME%
 echo GPU family: %GPU_TYPE%
-echo Reported dedicated GPU memory: %GPU_MEMORY% GB
+echo Reported dedicated GPU memory: %GPU_MEMORY%
 echo.
 echo Recommended model: %MODEL%
 echo Context window: %NUM_CTX% tokens
@@ -152,12 +160,17 @@ echo Ollama manages GPU offload automatically when supported.
 echo.
 echo Checking model...
 set "MODEL_FOUND="
-for /f "skip=1 tokens=1" %%M in ('"%OLLAMA%" list') do if /i "%%M"=="%MODEL%" set "MODEL_FOUND=1"
+set "OLLAMA_LIST=%TEMP%\DiscordAI_Models_%RANDOM%.txt"
+"%OLLAMA%" list > "%OLLAMA_LIST%" 2>nul
+if exist "%OLLAMA_LIST%" (
+    for /f "usebackq skip=1 tokens=1" %%M in ("%OLLAMA_LIST%") do if /i "%%M"=="%MODEL%" set "MODEL_FOUND=1"
+    del "%OLLAMA_LIST%" >nul 2>&1
+)
 if defined MODEL_FOUND (
     echo Model already installed: %MODEL%
 ) else (
     echo Downloading recommended model %MODEL%...
-    "%OLLAMA%" pull %MODEL%
+    "%OLLAMA%" pull "%MODEL%"
     if errorlevel 1 (
         echo Model download failed.
         pause
@@ -166,6 +179,7 @@ if defined MODEL_FOUND (
 )
 
 echo.
+set "DISCORD_TOKEN="
 set /p "DISCORD_TOKEN=Enter your Discord Bot Token: "
 if not defined DISCORD_TOKEN (
     echo Discord bot token cannot be empty.
@@ -174,6 +188,7 @@ if not defined DISCORD_TOKEN (
 )
 
 echo.
+set "MODE_CONTROLLER_ID="
 set /p "MODE_CONTROLLER_ID=Enter your Discord User ID: "
 if not defined MODE_CONTROLLER_ID (
     echo Discord User ID cannot be empty.
@@ -183,7 +198,7 @@ if not defined MODE_CONTROLLER_ID (
 
 echo.
 echo Updating .env...
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$f='.env'; $settings=@{ $env:ENV_KEY=$env:MODEL; $env:CTX_KEY=$env:NUM_CTX; 'DISCORD_TOKEN'=$env:DISCORD_TOKEN; 'MODE_CONTROLLER_ID'=$env:MODE_CONTROLLER_ID }; if (Test-Path $f) { $l=@(Get-Content $f) } else { $l=@() }; foreach ($k in $settings.Keys) { $found=$false; $l=@($l | ForEach-Object { if ($_ -match ('^\s*' + [regex]::Escape($k) + '\s*=')) { $found=$true; $k + '=' + $settings[$k] } else { $_ } }); if (-not $found) { $l += ($k + '=' + $settings[$k]) } }; Set-Content -Path $f -Value $l -Encoding ascii"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$tok=([string]$env:DISCORD_TOKEN).Trim();$cid=([string]$env:MODE_CONTROLLER_ID).Trim();if(-not $tok){Write-Host 'Discord bot token cannot be empty.';exit 1};if($cid -notmatch '^\d+$'){Write-Host 'Discord User ID must contain only digits.';exit 1};$dir=(Get-Location).ProviderPath;$p=Join-Path $dir '.env';$ex=Join-Path $dir 'example.env';$s=[ordered]@{$env:ENV_KEY=$env:MODEL;$env:CTX_KEY=$env:NUM_CTX;'DISCORD_TOKEN'=$tok;'MODE_CONTROLLER_ID'=$cid};$lines=New-Object System.Collections.Generic.List[string];if(Test-Path -LiteralPath $p){$raw=Get-Content -LiteralPath $p;if($null -ne $raw){foreach($x in @($raw)){$lines.Add([string]$x)}}}elseif(Test-Path -LiteralPath $ex){$raw=Get-Content -LiteralPath $ex;if($null -ne $raw){foreach($x in @($raw)){$lines.Add([string]$x)}}};foreach($k in $s.Keys){$pat='^\s*'+[regex]::Escape($k)+'\s*=';$found=$false;for($i=0;$i -lt $lines.Count;$i++){if($lines[$i] -match $pat){$lines[$i]=$k+'='+$s[$k];$found=$true}};if(-not $found){$lines.Add($k+'='+$s[$k])}};[IO.File]::WriteAllLines($p,$lines,(New-Object System.Text.UTF8Encoding($false)))"
 if errorlevel 1 (
     echo Failed to update .env
     pause
@@ -197,8 +212,8 @@ if not exist requirements.txt (
     pause
     exit /b 1
 )
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
+%PYTHON_CMD% %PYTHON_ARGS% -m pip install --upgrade pip
+%PYTHON_CMD% %PYTHON_ARGS% -m pip install -r requirements.txt
 if errorlevel 1 (
     echo Failed to install Python requirements.
     pause
@@ -210,7 +225,7 @@ echo ==========================================
 echo         Setup complete!
 echo     Model in use: %MODEL%
 echo     Context size: %NUM_CTX%
-echo     Run Start.Bat to start the bot!
+echo     Run Start.bat to start the bot!
 echo         Have A Good Day
 echo ==========================================
 pause
